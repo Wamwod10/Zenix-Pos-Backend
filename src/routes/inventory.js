@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import {inventoryMovementPage} from "../services/inventoryMovementPage.js";
 import {inventoryReceiptSchema,receiveInventory} from '../services/inventoryReceipt.js';
 import { Router } from "express";
 import {setInventoryWarehouse} from '../services/warehouses.js';
@@ -224,6 +225,12 @@ async function dispatchTransfer(client,{orgId,transfer,userId}){
   await enqueueNotification(client,{organizationId:orgId,storeId:transfer.from_store_id,eventType:"inventory.transfer_dispatched",eventId:transfer.id,payload:{transferId:transfer.id,fromStoreId:transfer.from_store_id,toStoreId:transfer.to_store_id,fromStoreName:sourceStore.name,toStoreName:destinationStore.name,lineCount:items.length,totalQuantity:items.reduce((sum,line)=>sum+Number(line.sent_quantity||0),0)}});
   return {...updated,items};
 }
+
+router.get('/movements',requirePermission('moduleInventory'),asyncRoute(async(req,res)=>{
+ const client=await pool.connect();
+ try{await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');const data=await inventoryMovementPage(client,req.user,req.query);await client.query('COMMIT');ok(res,data)}
+ catch(error){await client.query('ROLLBACK');throw error}finally{client.release()}
+}));
 
 router.get('/receipt-reconciliation',requirePermission('inventoryAdjust'),asyncRoute(async(req,res)=>{
   const input=z.object({storeId:z.string().uuid(),clientReference:z.string().trim().min(1).max(160)}).strict().parse(req.query);
