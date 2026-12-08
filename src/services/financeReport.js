@@ -40,15 +40,27 @@ export async function financeReport(db,input) {
   for(const row of payment)if(Object.hasOwn(cashflow,row.method))cashflow[row.method]=sumExactDecimals([cashflow[row.method],row.amount]);
   const loyaltyTender={captured:n(payment.find(p=>p.method==='loyalty')?.amount),refunded:n(retTotals.loyalty)};
   loyaltyTender.net=sumExactDecimals([loyaltyTender.captured,-loyaltyTender.refunded]);
-  const cost=(await db.query(`SELECT COALESCE(sum((SELECT sum(si.quantity*COALESCE((SELECT sm.unit_cost FROM stock_movements sm WHERE sm.organization_id=s.organization_id AND sm.reference_type='sale' AND sm.reference_id=s.id::text AND sm.product_id=si.product_id ORDER BY sm.created_at LIMIT 1),(si.metadata->>'unitCost')::numeric,0)) FROM sale_items si WHERE si.sale_id=s.id)),0) amount ${base} ${salePeriod}`,args)).rows[0];
-  const refundCost=(await db.query(`SELECT COALESCE(sum(r.quantity*COALESCE((r.metadata->>'unitCost')::numeric,(SELECT sm.unit_cost FROM stock_movements sm WHERE sm.organization_id=r.organization_id AND sm.reference_type='sale' AND sm.reference_id=r.sale_id::text AND sm.product_id=r.product_id ORDER BY sm.created_at LIMIT 1),0)),0) amount ${retBase}`,args)).rows[0];
+  // Retain legacy numerical aggregates during rollout, but expose evidence
+  // completeness separately. Zero/missing historical cost is not verified profit.
+  const itemCost=`COALESCE((SELECT sm.unit_cost FROM stock_movements sm WHERE sm.organization_id=s.organization_id AND sm.reference_type='sale' AND sm.reference_id=s.id::text AND sm.product_id=si.product_id ORDER BY sm.created_at LIMIT 1),(si.metadata->>'unitCost')::numeric)`;
+  const returnUnitCost=`COALESCE((r.metadata->>'unitCost')::numeric,(SELECT sm.unit_cost FROM stock_movements sm WHERE sm.organization_id=r.organization_id AND sm.reference_type='sale' AND sm.reference_id=r.sale_id::text AND sm.product_id=r.product_id ORDER BY sm.created_at LIMIT 1))`;
+  const cost=(await db.query(`SELECT COALESCE(sum(c.amount),0) amount,COALESCE(sum(c.missing),0) missing,
+    count(*) FILTER (WHERE c.item_count=0) missing_sales FROM (SELECT s.id,
+    (SELECT COALESCE(sum(si.quantity*COALESCE(${itemCost},0)),0) FROM sale_items si WHERE si.sale_id=s.id) amount,
+    (SELECT count(*) FROM sale_items si WHERE si.sale_id=s.id AND si.quantity<>0 AND COALESCE(${itemCost},0)<=0) missing,
+    (SELECT count(*) FROM sale_items si WHERE si.sale_id=s.id) item_count
+    ${base} ${salePeriod}) c`,args)).rows[0];
+  const refundCost=(await db.query(`SELECT COALESCE(sum(r.quantity*COALESCE(${returnUnitCost},0)),0) amount,
+    count(*) FILTER (WHERE r.quantity<>0 AND COALESCE(${returnUnitCost},0)<=0) missing ${retBase}`,args)).rows[0];
+  const costEvidence={missingSaleItems:n(cost.missing),missingSales:n(cost.missing_sales),missingReturns:n(refundCost.missing)};
+  costEvidence.complete=Object.values(costEvidence).every(value=>value===0);
   const expenseDate=`(e.created_at AT TIME ZONE COALESCE(NULLIF(o.timezone,''),'Asia/Tashkent') - (COALESCE(NULLIF(o.settings#>>ARRAY['workspaceSettings','storeOverrides',e.store_id::text,'businessDay','startTime'],''),NULLIF(o.settings#>>'{workspaceSettings,businessDay,startTime}',''),'00:00')::time-'00:00'::time))::date`;
   const expenseBase=`FROM expenses e JOIN organizations o ON o.id=e.organization_id WHERE e.organization_id=$1 AND ($2::uuid IS NULL OR e.store_id=$2) AND ($3::date IS NULL OR ${expenseDate}>=$3) AND ($4::date IS NULL OR ${expenseDate}<=$4)`;
   const expenseArgs=[organizationId,storeId,from,to];
   const expenseTotals=expenseAccess.aggregate?(await db.query(`SELECT count(*) count,COALESCE(sum(e.amount),0) amount ${expenseBase}`,expenseArgs)).rows[0]:{};
   const expenses=expenseAccess.details?(await db.query(`SELECT e.*,${expenseDate}::text date_iso ${expenseBase} ORDER BY e.created_at DESC,e.id DESC LIMIT $5 OFFSET $6`,[...expenseArgs,limit,offset])).rows.map(row=>({...row.metadata,id:row.id,storeId:row.store_id,title:row.title,category:row.category,amount:n(row.amount),dateISO:row.date_iso,businessDateISO:row.date_iso,createdAt:row.created_at,paymentMethod:row.payment_method})):[];
   const netRevenue=sumExactDecimals([totals.gross,`-${retTotals.refunds??0}`]),grossProfit=sumExactDecimals([totals.gross,`-${retTotals.refunds??0}`,`-${cost.amount??0}`,refundCost.amount]);
-  return scopeFinanceExpenses({aggregate:{saleCount:n(totals.sale_count),returnCount:n(retTotals.return_count),grossRevenue:n(totals.gross),refundAmount:n(retTotals.refunds),netRevenue,grossProfit,expenseTotal:n(expenseTotals.amount),netProfit:sumExactDecimals([grossProfit,`-${expenseTotals.amount||0}`]),lifetimeReturnedAmount:n(totals.lifetime_returns),lifetimeNetRevenue:sumExactDecimals([totals.gross,`-${totals.lifetime_returns??0}`]),cashflow,...(loyaltyTender.captured||loyaltyTender.refunded?{loyaltyTender}:{})},sales,returns,expenses,pagination:{limit,offset,total:n(totals.sale_count),returnTotal:n(retTotals.return_count),expenseTotal:n(expenseTotals.count),hasMore:offset+limit<Math.max(n(totals.sale_count),n(retTotals.return_count),n(expenseTotals.count))}},expenseAccess);
+  return scopeFinanceExpenses({aggregate:{saleCount:n(totals.sale_count),returnCount:n(retTotals.return_count),grossRevenue:n(totals.gross),refundAmount:n(retTotals.refunds),netRevenue,grossProfit,costEvidence,expenseTotal:n(expenseTotals.amount),netProfit:sumExactDecimals([grossProfit,`-${expenseTotals.amount||0}`]),lifetimeReturnedAmount:n(totals.lifetime_returns),lifetimeNetRevenue:sumExactDecimals([totals.gross,`-${totals.lifetime_returns??0}`]),cashflow,...(loyaltyTender.captured||loyaltyTender.refunded?{loyaltyTender}:{})},sales,returns,expenses,pagination:{limit,offset,total:n(totals.sale_count),returnTotal:n(retTotals.return_count),expenseTotal:n(expenseTotals.count),hasMore:offset+limit<Math.max(n(totals.sale_count),n(retTotals.return_count),n(expenseTotals.count))}},expenseAccess);
 }
 
 function mapSale(row){
