@@ -30,10 +30,12 @@ test('finance report keeps revenue date separate from refund cashflow and pagina
     assert.equal(before.aggregate.netRevenue,100000);
     assert.equal(before.aggregate.cashflow.cash,100000);
     assert.equal(before.aggregate.grossProfit,50000);
+    assert.deepEqual(before.aggregate.costEvidence,{missingSaleItems:0,missingSales:0,missingReturns:0,complete:true});
     const after=await financeReport(db,{organizationId:org,from:'2026-10-09',to:'2026-10-09'});
     assert.equal(after.aggregate.netRevenue,-40000);
     assert.equal(after.aggregate.cashflow.cash,-40000);
     assert.equal(after.aggregate.grossProfit,-20000);
+    assert.equal(after.aggregate.costEvidence.complete,true);
     assert.equal(after.returns[0].createdBy,user);
     assert.equal(after.returns[0].refundShiftId,b);
     assert.equal((await shiftSalesStats(db,org,store)).get(a).cashSales,100000);
@@ -75,6 +77,10 @@ test('finance report keeps revenue date separate from refund cashflow and pagina
     await db.query("INSERT INTO sales(organization_id,store_id,seller_id,sale_number,total,business_date) SELECT $1,$2,$3,'many-'||i,1,'2026-10-08' FROM generate_series(1,3001) i",[org,store,user]);
     const all=await financeReport(db,{organizationId:org,from:'2026-10-08',to:'2026-10-09',limit:2,offset:3000});
     assert.equal(all.aggregate.saleCount,3002);
+    assert.equal(all.aggregate.costEvidence.missingSales,3001);
+    assert.equal(all.aggregate.costEvidence.complete,false);
+    assert.equal(refundMethods.aggregate.costEvidence.missingReturns,3);
+    assert.equal(refundMethods.aggregate.costEvidence.complete,false);
     assert.equal(all.aggregate.netRevenue,63001);
     assert.equal(all.sales.length,2);
     assert.equal(all.pagination.total,3002);
