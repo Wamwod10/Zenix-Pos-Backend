@@ -1,3 +1,4 @@
+import {personalPreferenceSchema} from "../lib/personalPreferences.js";
 import { Router } from "express";
 import { z } from "zod";
 import { pool } from "../db/pool.js";
@@ -93,7 +94,7 @@ router.patch("/workspace",requirePermission("settingsWrite"),asyncRoute(async(re
   ok(res,{success:true,...result});
 }));
 
-const prefSchema=z.object({uiPreferences:z.record(z.string(),z.any()).optional(),selectedStoreId:z.string().uuid().nullable().optional()});
+const prefSchema=personalPreferenceSchema;
 router.patch("/preferences",asyncRoute(async(req,res)=>{
   const input=prefSchema.parse(req.body);
   if(input.selectedStoreId){
